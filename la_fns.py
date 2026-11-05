@@ -109,3 +109,47 @@ def build_nodes(include_cloud=True) -> List[FogNode]:
     return nodes
 
 
+# ----------------------------------------------------------------------------
+# 2. Workload generator (Poisson arrivals, three priority classes)
+# ----------------------------------------------------------------------------
+def generate_tasks(rate, duration, rng) -> List[Task]:
+    tasks, t, tid = [], 0.0, 0
+    while True:
+        t += rng.expovariate(rate)
+        if t > duration:
+            break
+        u = rng.random()
+        if u < 0.2:     # critical: pump/valve emergency stop -- small data, tight deadline
+            d, c, r, D, p = rng.uniform(0.05e6, 0.2e6), rng.uniform(0.05e9, 0.2e9), 0.01e6, 0.100, "critical"
+            kind = "valve-emergency"
+        elif u < 0.7:   # normal: zone irrigation decision
+            kind = "irrigation-zone"
+            d, c, r, D, p = rng.uniform(0.4e6, 1.2e6), rng.uniform(0.2e9, 0.5e9), 0.08e6, 0.250, "normal"
+        else:           # best effort: leaf-disease image analysis, logging, reports
+            kind = "crop-health"
+            d, c, r, D, p = rng.uniform(0.2e6, 0.6e6), rng.uniform(0.1e9, 0.4e9), 0.04e6, 0.500, "best-effort"
+        tasks.append(Task(tid, t, d, c, r, D, p, rng.uniform(16, 128), rng.randrange(3), kind))
+        tid += 1
+    return tasks
+
+
+# ----------------------------------------------------------------------------
+# 3. Execution engine (ground truth FIFO queues at each node)
+# ----------------------------------------------------------------------------
+def execute(task: Task, node: FogNode):
+    """Run task on node, return (response time T_ij, breakdown dict)."""
+    loc = 0.0
+    acc = task.d / R_ACC + T_CONT
+    up = node.up(task.d, task.gw)
+    arrive = task.t + loc + acc + up
+    start = max(arrive, node.busy_until)
+    q = start - arrive
+    exe = task.c / node.f
+    node.busy_until = start + exe
+    node.busy_time += exe
+    node.arrivals.append(arrive)
+    ret = node.ret(task.r, task.gw)
+    T = loc + acc + up + q + exe + ret
+    return T, dict(loc=loc, acc=acc, up=up, q=q, exe=exe, ret=ret)
+
+
