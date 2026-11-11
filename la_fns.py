@@ -153,3 +153,69 @@ def execute(task: Task, node: FogNode):
     return T, dict(loc=loc, acc=acc, up=up, q=q, exe=exe, ret=ret)
 
 
+# ----------------------------------------------------------------------------
+# 4. Selection strategies
+# ----------------------------------------------------------------------------
+WEIGHTS = {"critical": (0.60, 0.10, 0.05, 0.25),
+           "normal": (0.50, 0.25, 0.15, 0.10),
+           "best-effort": (0.25, 0.35, 0.35, 0.05)}
+
+
+class Selector:
+    name = "base"
+
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.fog = [n for n in nodes if n.name != "Cloud"]
+        self.cloud = [n for n in nodes if n.name == "Cloud"][0]
+
+    def select(self, task, now) -> List[FogNode]:
+        raise NotImplementedError
+
+
+class Nearest(Selector):
+    name = "Nearest-node"
+
+    def select(self, task, now):
+        return [min(self.fog, key=lambda n: n.up(task.d, task.gw) + n.ret(task.r, task.gw))]
+
+
+class RandomSel(Selector):
+    name = "Random"
+
+    def __init__(self, nodes, rng):
+        super().__init__(nodes)
+        self.rng = rng
+
+    def select(self, task, now):
+        return [self.rng.choice(self.fog)]
+
+
+class RoundRobin(Selector):
+    name = "Round-robin"
+
+    def __init__(self, nodes):
+        super().__init__(nodes)
+        self.i = 0
+
+    def select(self, task, now):
+        n = self.fog[self.i % len(self.fog)]
+        self.i += 1
+        return [n]
+
+
+class LeastLoaded(Selector):
+    name = "Least-loaded"
+
+    def select(self, task, now):
+        # minimum current backlog (in seconds) = lowest utilisation
+        return [min(self.fog, key=lambda n: n.true_backlog_time(now))]
+
+
+class CloudOnly(Selector):
+    name = "Cloud-only"
+
+    def select(self, task, now):
+        return [self.cloud]
+
+
