@@ -219,3 +219,75 @@ class CloudOnly(Selector):
         return [self.cloud]
 
 
+class LAFNS(Selector):
+    """Latency-Aware Fog Node Selection (Algorithm 1 of Assignment-1)."""
+    name = "LA-FNS"
+
+    def __init__(self, nodes, K=K_CAND, alpha=ALPHA, beacon=BEACON,
+                 use_ewma=True, use_reserve=True, use_filter=True, replicate=True):
+        super().__init__(nodes)
+        self.K, self.alpha, self.beacon = K, alpha, beacon
+        self.use_ewma, self.use_reserve = use_ewma, use_reserve
+        self.use_filter, self.replicate = use_filter, replicate
+        self.fallbacks = 0
+
+    # ---- node state dissemination (beacons) -----------------------------
+    def _beacons(self, now):
+        for n in self.nodes:
+            if now - n.last_beacon >= self.beacon:
+                recent = [a for a in n.arrivals if now - self.beacon < a <= now]
+                lam_obs = len(recent) / self.beacon
+                n.lam_hat = (self.alpha * lam_obs + (1 - self.alpha) * n.lam_hat
+                             if self.use_ewma else lam_obs)                 # Eq. (8)
+                n.q_hat = n.true_backlog_time(now) * n.f    # backlog report
+                n.t_hat = now
+                n.last_beacon = now
+
+    def _est_backlog_cycles(self, n, now):
+        """Backlog estimate drained since last update (controller view)."""
+        return max(0.0, n.q_hat - n.f * (now - n.t_hat))
+
+    def _estimate(self, task, n, now):
+        up, ret = n.up(task.d, task.gw), n.ret(task.r, task.gw)
+        acc = task.d / R_ACC + T_CONT
+        qb = self._est_backlog_cycles(n, now)
+        tq = qb / n.f                                   # backlog based (fresh state)
+        exe = task.c / n.f
+        rho_hat = min(0.999, n.lam_hat * C_MEAN / n.f)  # predicted utilisation
+        return acc + up + tq + exe + ret, rho_hat
+
+    def select(self, task, now):
+        self._beacons(now)
+        w1, w2, w3, w4 = WEIGHTS[task.prio]
+        # Stage 1: prune to K nodes with smallest network delay
+        cand = sorted(self.fog, key=lambda n: n.up(task.d, task.gw) + n.ret(task.r, task.gw))[:self.K]
+        feasible = []
+        # Stage 2/3: estimate, filter, score
+        for n in cand:
+            T_hat, rho_hat = self._estimate(task, n, now)
+            ok = (T_hat <= task.D and rho_hat < RHO_MAX and task.m <= n.mem) \
+                if self.use_filter else True
+            if ok:
+                cost = (task.d + task.r) / 1e6 * n.cost * (1 + 0.1 * n.hops)
+                cmax = 3.0
+                S = (w1 * T_hat / task.D + w2 * rho_hat +
+                     w3 * min(1.0, cost / cmax) + w4 * (1 - n.rel))       # Eq. (10)
+                feasible.append((S, T_hat, n))
+        if not feasible:                                # fallback: best fog vs cloud
+            self.fallbacks += 1
+            best = min(((self._estimate(task, n, now)[0], n) for n in cand),
+                       key=lambda x: x[0])
+            cl = self._estimate(task, self.cloud, now)[0]
+            chosen = [self.cloud] if cl < best[0] else [best[1]]
+        else:
+            feasible.sort(key=lambda x: x[0])
+            chosen = [feasible[0][2]]
+            if self.replicate and task.prio == "critical" and len(feasible) > 1:
+                chosen.append(feasible[1][2])           # group selection
+        if self.use_reserve:                            # local reservation
+            for n in chosen:
+                n.q_hat = self._est_backlog_cycles(n, now) + task.c
+                n.t_hat = now
+        return chosen
+
+
