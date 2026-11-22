@@ -291,3 +291,52 @@ class LAFNS(Selector):
         return chosen
 
 
+# ----------------------------------------------------------------------------
+# 5. Simulation driver
+# ----------------------------------------------------------------------------
+def simulate(selector_factory, tasks, nodes=None, verbose=False):
+    nodes = nodes or build_nodes()
+    for n in nodes:
+        n.reset()
+    sel = selector_factory(nodes)
+    lat, met, cost, per_prio, log = [], [], 0.0, {}, []
+    for tk in tasks:
+        now = tk.t + tk.d / R_ACC + T_CONT                  # request reaches the controller
+        chosen = sel.select(tk, now)
+        results = [(execute(tk, n), n) for n in chosen]
+        (T, parts), n_best = min(results, key=lambda x: x[0][0])    # first result wins
+        lat.append(T)
+        met.append(T <= tk.D)
+        cost += (tk.d + tk.r) / 1e6 * n_best.cost * (1 + 0.1 * n_best.hops)
+        per_prio.setdefault(tk.prio, []).append(T <= tk.D)
+        if verbose:
+            log.append((tk.tid, tk.prio, [n.name for n in chosen], T, parts))
+    horizon = max(t.t for t in tasks) if tasks else 1.0
+    util = [n.busy_time / horizon for n in nodes if n.name != "Cloud"]
+    mu = sum(util) / len(util)
+    sigma = (sum((u - mu) ** 2 for u in util) / len(util)) ** 0.5
+    return dict(lat=lat, met=met, cost=cost / len(tasks), util=util,
+                sigma=sigma, per_prio=per_prio, log=log, sel=sel,
+                counts={n.name: len(n.arrivals) for n in nodes})
+
+
+def percentile(xs, p):
+    xs = sorted(xs)
+    k = min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))
+    return xs[k]
+
+
+STRATEGIES = {
+    "Nearest-node": lambda nodes: Nearest(nodes),
+    "Random": None,                      # needs rng -> set in runner
+    "Round-robin": lambda nodes: RoundRobin(nodes),
+    "Least-loaded": lambda nodes: LeastLoaded(nodes),
+    "Cloud-only": lambda nodes: CloudOnly(nodes),
+    "LA-FNS": lambda nodes: LAFNS(nodes),
+}
+
+
+def factory_for(name, seed):
+    if name == "Random":
+        return lambda nodes: RandomSel(nodes, random.Random(seed + 999))
+    return STRATEGIES[name]
