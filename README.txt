@@ -17,3 +17,8 @@ Run (Python 3.8+, needs matplotlib):
   python run_experiments.py
   python run_migration_experiments.py
 Seeds 0-29 are fixed, so the results are reproducible.
+
+Timeline
+  Developed 14-28 December 2026 on one shared laptop, mostly in the first week, with the rest finished at the end.
+  The commits were split by component afterwards. Author dates before 28 December are approximate, were added
+  later from memory, and use a nominal time of 12:00; the commit dates show when the history was actually written.
